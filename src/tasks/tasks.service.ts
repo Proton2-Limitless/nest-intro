@@ -1,0 +1,172 @@
+import { Injectable } from '@nestjs/common';
+import { TaskStatus } from './task.model';
+import { CreateTaskDto } from './create-task.dto';
+import { UpdateTaskDto } from './update-task.dto';
+import { WrongTaskStatusException } from './exceptions/wrong-task-status.exceptions';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Task } from './task.entity';
+import { Repository } from 'typeorm';
+import { CreateTaskLabelDto } from './create-task-label.dto';
+import { TaskLabel } from './task-label.entity';
+import { FindTaskParams } from './find-task.params';
+import { PaginationParams } from '../common/pagination.params';
+
+@Injectable()
+export class TasksService {
+  constructor(
+    @InjectRepository(Task)
+    private readonly tasksRepository: Repository<Task>,
+
+    @InjectRepository(TaskLabel)
+    private readonly labelsRepository: Repository<TaskLabel>,
+  ) {}
+
+  public async findAll(
+    filters: FindTaskParams,
+    paggination: PaginationParams,
+    userId: string,
+  ): Promise<[Task[], number]> {
+    const query = this.tasksRepository
+      .createQueryBuilder('task')
+      .leftJoinAndSelect('task.labels', 'labels')
+      .where('task.userId = :userId', { userId });
+
+    if (filters.status) {
+      query.andWhere('task.status = :status', { status: filters.status });
+    }
+
+    if (filters.search?.trim()) {
+      query.andWhere(
+        '(task.title ILIKE :search OR task.description ILIKE :search)',
+        { search: `%${filters.search.trim()}%` },
+      );
+    }
+
+    if (filters.labels?.length) {
+      const subquery = query
+        .subQuery()
+        .select('label.taskId')
+        .from('task_label', 'labels')
+        .where('label.name IN (:...labels)', { labels: filters.labels })
+        .getQuery();
+
+      query.andWhere(`task.id IN ${subquery}`);
+
+      // console.log(query.getSql()); // Log the generated SQL query
+
+      // query.andWhere('label.name IN (:...labels)', { labels: filters.labels });
+    }
+
+    query.orderBy(`task.${filters.sortBy}`, filters.sortOrder);
+
+    query.skip(paggination.offset).take(paggination.limit);
+
+    return await query.getManyAndCount();
+
+    // const where: FindOptionsWhere<Task> = {};
+
+    // if (filters.status) {
+    //   where.status = filters.status;
+    // }
+    // if (filters.search?.trim()) {
+    //   where.title = Like(`%${filters.search.trim()}%`);
+    //   where.description = Like(`%${filters.search.trim()}%`);
+    // }
+
+    // return await this.tasksRepository.findAndCount({
+    //   //  where: {
+    //   //   status: filters.status,
+    //   // },
+    //   where,
+    //   relations: ['labels'],
+    //   skip: paggination.offset,
+    //   take: paggination.limit,
+    // });
+  }
+
+  public async findOne(id: string): Promise<Task | null> {
+    return await this.tasksRepository.findOne({
+      where: { id },
+      relations: ['labels'],
+    });
+  }
+
+  public async createTask(createTaskDto: CreateTaskDto): Promise<Task> {
+    if (createTaskDto.labels) {
+      createTaskDto.labels = this.getUniqueLabels(createTaskDto.labels);
+    }
+    return await this.tasksRepository.save(createTaskDto);
+  }
+
+  public async updateTask(
+    task: Task,
+    updateTaskDto: UpdateTaskDto,
+  ): Promise<Task> {
+    // const updatedTask = { ...this.tasks[taskIndex], ...updateTaskDto };
+    if (
+      updateTaskDto.status &&
+      !this.isValidStatusTransition(task.status, updateTaskDto.status)
+    ) {
+      throw new WrongTaskStatusException();
+    }
+    if (updateTaskDto.labels) {
+      updateTaskDto.labels = this.getUniqueLabels(updateTaskDto.labels);
+    }
+    Object.assign(task, updateTaskDto);
+    return await this.tasksRepository.save(task);
+  }
+
+  public async addLabels(
+    task: Task,
+    labelDtos: CreateTaskLabelDto[],
+  ): Promise<Task> {
+    const names = new Set(task.labels.map((label) => label.name));
+
+    const labels = this.getUniqueLabels(labelDtos)
+      .filter((dto) => !names.has(dto.name))
+      .map((label) => this.labelsRepository.create(label));
+
+    if (labels.length) {
+      task.labels = [...task.labels, ...labels];
+      return await this.tasksRepository.save(task);
+    }
+    return task;
+  }
+
+  public async removeLabels(
+    task: Task,
+    labelsToRemove: string[],
+  ): Promise<Task> {
+    task.labels = task.labels.filter(
+      (label) => !labelsToRemove.includes(label.name),
+    );
+
+    return await this.tasksRepository.save(task);
+  }
+
+  public async deleteTask(task: Task): Promise<void> {
+    // await this.tasksRepository.delete(task.id);
+    await this.tasksRepository.remove(task);
+  }
+
+  private isValidStatusTransition(
+    currentStatus: TaskStatus,
+    newStatus: TaskStatus,
+  ): boolean {
+    const statusOrder = [
+      TaskStatus.OPEN,
+      TaskStatus.IN_PROGRESS,
+      TaskStatus.DONE,
+    ];
+
+    return statusOrder.indexOf(currentStatus) <= statusOrder.indexOf(newStatus);
+  }
+
+  private getUniqueLabels(
+    labelDtos: CreateTaskLabelDto[],
+  ): CreateTaskLabelDto[] {
+    const uniqueNames = [...new Set(labelDtos.map((label) => label.name))];
+
+    return uniqueNames.map((name) => ({ name }));
+  }
+}

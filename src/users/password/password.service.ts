@@ -1,0 +1,19 @@
+import { Injectable } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
+// nest g s => for generating nest service automatically
+// nest g co => for generating nest controller automatically
+@Injectable()
+export class PasswordService {
+  private readonly SALT_ROUNDS = 10;
+
+  public async hash(password: string): Promise<string> {
+    return await bcrypt.hash(password, this.SALT_ROUNDS);
+  }
+
+  public async verify(
+    plainPassword: string,
+    hashPassword: string,
+  ): Promise<boolean> {
+    return await bcrypt.compare(plainPassword, hashPassword);
+  }
+}
